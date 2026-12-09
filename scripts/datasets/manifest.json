@@ -8,12 +8,12 @@
     "published_triangles": 28339
   },
   {
-    "name": "ca-CondMat",
-    "page": "https://snap.stanford.edu/data/ca-CondMat.html",
-    "url": "https://snap.stanford.edu/data/ca-CondMat.txt.gz",
-    "published_vertices": 23133,
-    "published_edges": 93497,
-    "published_triangles": 173361
+    "name": "ego-Facebook",
+    "page": "https://snap.stanford.edu/data/ego-Facebook.html",
+    "url": "https://snap.stanford.edu/data/facebook_combined.txt.gz",
+    "published_vertices": 4039,
+    "published_edges": 88234,
+    "published_triangles": 1612010
   },
   {
     "name": "ca-AstroPh",
@@ -24,19 +24,27 @@
     "published_triangles": 1351441
   },
   {
-    "name": "ego-Facebook",
-    "page": "https://snap.stanford.edu/data/ego-Facebook.html",
-    "url": "https://snap.stanford.edu/data/facebook_combined.txt.gz",
-    "published_vertices": 4039,
-    "published_edges": 88234,
-    "published_triangles": 1612010
-  },
-  {
     "name": "com-DBLP",
     "page": "https://snap.stanford.edu/data/com-DBLP.html",
     "url": "https://snap.stanford.edu/data/bigdata/communities/com-dblp.ungraph.txt.gz",
     "published_vertices": 317080,
     "published_edges": 1049866,
     "published_triangles": 2224385
+  },
+  {
+    "name": "roadNet-PA",
+    "page": "https://snap.stanford.edu/data/roadNet-PA.html",
+    "url": "https://snap.stanford.edu/data/roadNet-PA.txt.gz",
+    "published_vertices": 1088092,
+    "published_edges": 1541898,
+    "published_triangles": 67150
+  },
+  {
+    "name": "com-LiveJournal",
+    "page": "https://snap.stanford.edu/data/com-LiveJournal.html",
+    "url": "https://snap.stanford.edu/data/bigdata/communities/com-lj.ungraph.txt.gz",
+    "published_vertices": 3997962,
+    "published_edges": 34681189,
+    "published_triangles": 177820130
   }
 ]

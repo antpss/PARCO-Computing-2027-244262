@@ -2,8 +2,8 @@
 # Submit from the project directory on a cluster login node: qsub jobs/benchmark.pbs
 #PBS -N triangle_count
 #PBS -q shortCPUQ
-#PBS -l select=1:ncpus=24:ompthreads=24:mem=2gb
-#PBS -l walltime=00:20:00
+#PBS -l select=1:ncpus=64:ompthreads=64:mem=16gb
+#PBS -l walltime=01:30:00
 #PBS -j oe
 
 set -e
@@ -34,10 +34,20 @@ for line in layout.splitlines():
 limit = min(len(cores), int(os.environ["NCPUS"]))
 if limit < 1:
     raise SystemExit("No allocated physical cores found")
-print(*sorted({p for p in (1, 2, 4, 8, 16, 24, limit) if p <= limit}))
+print(*sorted({p for p in (1, 2, 4, 8, 16, 24, 32, 48, 64, limit) if p <= limit}))
 PY
 )
 echo "Scaling thread counts: $THREAD_COUNTS"
+
+GRAPHS=$(python3 - <<'PY'
+import json
+from pathlib import Path
+
+manifest = json.loads(Path("scripts/datasets/manifest.json").read_text())
+print(*(f"data/processed/{entry['name']}.edges" for entry in manifest))
+PY
+)
+echo "Benchmark graphs: $GRAPHS"
 
 # Rebuild and validate on the allocated compute node.
 make -B
@@ -45,7 +55,7 @@ make test
 
 # The runner records the exact revision and settings before creating its output.
 # Both kernels, degree ordering, fixed close binding, and two schedules.
-python3 scripts/benchmarks/run.py data/processed/*.edges \
+python3 scripts/benchmarks/run.py $GRAPHS \
   --threads $THREAD_COUNTS \
   --schedules static dynamic:16 \
   --orderings degree --binding close \

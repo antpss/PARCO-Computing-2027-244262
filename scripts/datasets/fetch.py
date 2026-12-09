@@ -1,4 +1,4 @@
-"""Download the five assignment examples and record byte-level provenance.
+"""Download the SNAP benchmark datasets in manifest.json and record byte-level provenance.
 
 Decompression preserves the source text; graph cleaning happens in the C loader.
 Published graph statistics are reference values, not assumed cleaned sizes.
@@ -45,7 +45,7 @@ def main():
         downloaded = not archive.exists()
         if downloaded:
             with tempfile.TemporaryFile() as temp:
-                with urlopen(dataset["url"], timeout=60) as response:
+                with urlopen(dataset["url"], timeout=120) as response:
                     shutil.copyfileobj(response, temp)
                 temp.seek(0)
                 with archive.open("xb") as destination:
