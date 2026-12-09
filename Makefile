@@ -12,6 +12,7 @@ build/triangle_count: src/triangle_count.c Makefile
 
 test: build/triangle_count
 	python3 tests/test_triangle_count.py ./build/triangle_count
+	python3 tests/test_workflow.py ./build/triangle_count
 
 clean:
 	rm -rf build

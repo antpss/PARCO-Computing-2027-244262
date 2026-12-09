@@ -1,0 +1,53 @@
+#!/bin/bash
+# Submit from the project directory on a cluster login node: qsub jobs/benchmark.pbs
+#PBS -N triangle_count
+#PBS -q shortCPUQ
+#PBS -l select=1:ncpus=24:ompthreads=24:mem=2gb
+#PBS -l walltime=00:20:00
+#PBS -j oe
+
+set -e
+cd "$PBS_O_WORKDIR"
+export PAGER=cat
+module load GCC/13.3.0
+gcc --version
+module list
+hostname
+lscpu
+numactl --hardware
+taskset -pc $$
+
+# Inspect this job's allowed CPUs and topology before choosing scaling levels.
+# Count distinct physical cores, so SMT siblings do not inflate the thread limit.
+THREAD_COUNTS=$(python3 - <<'PY'
+import os
+import subprocess
+
+allowed = os.sched_getaffinity(0)
+layout = subprocess.check_output(["lscpu", "-p=CPU,CORE,SOCKET"], text=True)
+cores = set()
+for line in layout.splitlines():
+    if line and not line.startswith("#"):
+        cpu, core, socket = map(int, line.split(","))
+        if cpu in allowed:
+            cores.add((socket, core))
+limit = min(len(cores), int(os.environ["NCPUS"]))
+if limit < 1:
+    raise SystemExit("No allocated physical cores found")
+print(*sorted({p for p in (1, 2, 4, 8, 16, 24, limit) if p <= limit}))
+PY
+)
+echo "Scaling thread counts: $THREAD_COUNTS"
+
+# Rebuild and validate on the allocated compute node.
+make -B
+make test
+
+# The runner records the exact revision and settings before creating its output.
+# Both kernels, degree ordering, fixed close binding, and two schedules.
+python3 scripts/benchmarks/run.py data/processed/*.edges \
+  --threads $THREAD_COUNTS \
+  --schedules static dynamic:16 \
+  --orderings degree --binding close \
+  --warmup 2 --repeat 30 --batch 1 \
+  --output "results/raw/benchmark-${PBS_JOBID%%.*}"
