@@ -77,7 +77,7 @@ python3 scripts/datasets/fetch.py
    ```bash
    qsub jobs/benchmark.pbs
    ```
-   `jobs/benchmark.pbs` requests `select=1:ncpus=64:ompthreads=64:mem=16gb` in `shortCPUQ`, loads `GCC/13.3.0`, inspects actual allocated physical cores and NUMA layout, runs `make -B && make test`, and executes 2 warm-ups + 30 measured repetitions across all 6 SNAP datasets, both kernels (`merge`, `binary`), `static` and `dynamic,16` schedules, and thread counts `1, 2, 4, 8, 16, 24, 32, 48, 64` (capped to the allocation's physical cores).
+   `jobs/benchmark.pbs` requests `select=1:ncpus=64:ompthreads=64:mem=16gb` (`walltime=03:30:00`) in `shortCPUQ`, loads `GCC/13.3.0`, inspects actual allocated physical cores and NUMA layout, runs `make -B && make test`, and executes 2 warm-ups + 15 measured repetitions across all 6 SNAP datasets, both kernels (`merge`, `binary`), `static` and `dynamic,16` schedules, and thread counts `1, 2, 4, 8, 16, 24, 32, 48, 64` (capped to the allocation's physical cores).
 
 2. **Generate summary CSV and figures locally** (replace `<JOBID>` with the PBS job number):
    ```bash
