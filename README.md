@@ -1,4 +1,4 @@
-# Parallel Triangle Counting with OpenMP — Deliverable 1
+# Parallel Triangle Counting with OpenMP: Deliverable 1
 
 **Course:** Introduction to Parallel Computing (A.Y. 2026/2027), University of Trento  
 **Author:** Antonio Possemato (ID: 244262)
