@@ -3,88 +3,108 @@
 **Course:** Introduction to Parallel Computing (A.Y. 2026/2027), University of Trento  
 **Author:** Antonio Possemato (ID: 244262)
 
-Exact triangle counting in simple undirected graphs using rank-oriented Compressed Sparse Row (CSR) storage and shared-memory OpenMP parallelization.
+## Build and test
 
----
-
-## Project Layout
-
-| Path | Purpose |
-| --- | --- |
-| `include/triangle_count.h` | Shared CSR/options data structures (`Edge`, `Graph`, `Options`) and module API |
-| `src/io.c` | Buffered edge-list parser, CLI option validation, and text/JSON statistics writer |
-| `src/graph.c` | Vertex compaction, linear-time radix deduplication, `(degree, id)` rank permutation, and $O(n+m)$ transpose-sorted CSR builder |
-| `src/kernels.c` | Serial and OpenMP triangle-counting kernels (`merge` and `binary` with suffix slicing, $O(1)$ range pruning, and monotonic lower-bound search) |
-| `src/main.c` | OpenMP runtime setup, separated phase timers (`read`, `preprocess`, warm-up + measured `count`), and team-size/determinism checks |
-| `tests/` | 112-graph brute-force oracle suite (`test_triangle_count.py`), pipeline integration check (`test_workflow.py`), and `fixtures/` |
-| `scripts/datasets/` | `manifest.json`, `fetch.py` (SHA-256 provenance), and `validate.py` (ground-truth checker) |
-| `scripts/benchmarks/` | `run.py` (randomized configuration runner with metadata capture) and `summarize.py` (median/p90 CSV aggregator) |
-| `scripts/plots/` | `scaling.py` (diagnostic runtime/speedup plots) and `report.py` (2×3 IEEE report scaling figure) |
-| `jobs/benchmark.pbs` | Topology-aware 64-core PBS batch script for UniTN `hpc3` (`shortCPUQ`, `GCC/13.3.0`) |
-| `results/` | Raw JSONL timing samples + metadata (`results/raw/`) and derived CSV summaries (`results/summary/`) |
-| `report/` | IEEEtran LaTeX report (`possemato-244262-D1.tex`), `references.bib`, `figures/`, and compiled PDF |
-
----
-
-## Build, Test, and Local Usage
-
-Requirements: `gcc` with OpenMP (`-fopenmp`), `make`, and `python3` (3.8+; standard library for tests/benchmarks, `matplotlib` for plotting).
+Requires GCC with OpenMP support, `make`, and Python 3.8+ (`matplotlib` only for plotting).
 
 ```bash
-make              # Optimized release binary (-O3 -march=native -flto -std=c11 -fopenmp) -> build/triangle_count
-make test         # Run 112-graph oracle test suite + benchmark-to-summary integration check
-make test-asan    # Run oracle test suite under AddressSanitizer + UndefinedBehaviorSanitizer
+make              # gcc -Iinclude -O3 -march=native -flto -std=c11 -Wall -Wextra -Wpedantic -fopenmp
+make test         # 112 fixed/random correctenss graphs + benchmark/summary pipeline test
+make test-asan    # correctness tests with AddressSanitizer and UBSan
 make clean
 ```
 
-Quick run on the tracked fixture:
+## Run
+
+Input files are plain-text edge lists (`u v` per line; blank lines and `#` comments are ignored). Self-loops and duplicate/reversed edges are removed during CSR construction.
 
 ```bash
 ./build/triangle_count tests/fixtures/two_triangles.edges
-# vertices=4 edges=5 triangles=2
 
-./build/triangle_count tests/fixtures/two_triangles.edges \
-  --mode omp --threads 2 --ordering degree --kernel merge \
-  --schedule dynamic --chunk 16 --warmup 2 --repeat 10 --json
+OMP_PLACES=cores OMP_PROC_BIND=close \
+./build/triangle_count data/processed/com-DBLP.edges \
+  --mode omp --threads 16 --kernel merge --ordering degree \
+  --schedule dynamic --chunk 16 --warmup 2 --repeat 15 --json
 ```
 
----
+Defaults: `--mode omp --kernel merge --ordering degree --schedule dynamic --chunk 64 --warmup 1 --repeat 5` (threads default to `omp_get_max_threads()`). Run `./build/triangle_count --help` for all options; batch thread counts and schedules can be changed in `jobs/benchmark.pbs` or via `scripts/benchmarks/run.py`.
 
-## Datasets (Stanford SNAP)
+## Datasets
 
-Configured in `scripts/datasets/manifest.json` (downloaded into Git-ignored `data/raw/` and decompressed into `data/processed/`, with SHA-256 checksums recorded in `data/provenance.json`):
-
-| Dataset | Topology | Published Vertices | Cleaned Undirected Edges | Exact Triangles |
-| --- | --- | ---: | ---: | ---: |
-| `ca-HepTh` | Physics collaboration | 9,877 | 25,973 | 28,339 |
-| `ego-Facebook` | Social ego-networks | 4,039 | 88,234 | 1,612,010 |
-| `ca-AstroPh` | Astrophysics collaboration | 18,772 | 198,050 | 1,351,441 |
-| `com-DBLP` | Co-authorship network | 317,080 | 1,049,866 | 2,224,385 |
-| `roadNet-PA` | Planar road network ($d_{\max}=9$) | 1,088,092 | 1,541,898 | 67,150 |
-| `com-LiveJournal` | Large social network | 3,997,962 | 34,681,189 | 177,820,130 |
-
-Fetch and decompress all six datasets (on a machine/login node with network access):
+Six undirected graphs from [SNAP](https://snap.stanford.edu/data/), listed in `scripts/datasets/manifest.json`. Download and decompress them into `data/raw/` and `data/processed/` (both git-ignored; SHA-256 hashes are tracked in `data/provenance.json`):
 
 ```bash
 python3 scripts/datasets/fetch.py
 ```
 
----
+| Graph | Vertices | Cleaned edges | Triangles |
+| --- | ---: | ---: | ---: |
+| `ca-HepTh` | 9,877 | 25,973 | 28,339 |
+| `ego-Facebook` | 4,039 | 88,234 | 1,612,010 |
+| `ca-AstroPh` | 18,772 | 198,050 | 1,351,441 |
+| `com-DBLP` | 317,080 | 1,049,866 | 2,224,385 |
+| `roadNet-PA` | 1,088,092 | 1,541,898 | 67,150 |
+| `com-LiveJournal` | 3,997,962 | 34,681,189 | 177,820,130 |
 
-## Cluster Benchmark & Reproduction (`hpc3`)
+## Cluster benchmarks (PBS)
 
-1. **On the cluster login node** (from a clean committed checkout after `python3 scripts/datasets/fetch.py`):
-   ```bash
-   qsub jobs/benchmark.pbs
-   ```
-   `jobs/benchmark.pbs` requests `select=1:ncpus=64:ompthreads=64:mem=16gb` (`walltime=03:30:00`) in `shortCPUQ`, loads `GCC/13.3.0`, inspects actual allocated physical cores and NUMA layout, runs `make -B && make test`, and executes 2 warm-ups + 15 measured repetitions across all 6 SNAP datasets, both kernels (`merge`, `binary`), `static` and `dynamic,16` schedules, and thread counts `1, 2, 4, 8, 16, 24, 32, 48, 64` (capped to the allocation's physical cores).
+From the repository root on the UniTN `hpc3` login node (after `fetch.py`):
 
-2. **Generate summary CSV and figures locally** (replace `<JOBID>` with the PBS job number):
-   ```bash
-   python3 scripts/benchmarks/summarize.py results/raw/benchmark-<JOBID> \
-     --output results/summary/benchmark-<JOBID>.csv
-   python3 scripts/plots/scaling.py results/summary/benchmark-<JOBID>.csv \
-     --output plots/benchmark-<JOBID>
-   python3 scripts/plots/report.py results/summary/benchmark-<JOBID>.csv \
-     --output report/figures
-   ```
+```bash
+qsub jobs/benchmark.pbs
+qstat -u $USER
+```
+
+`jobs/benchmark.pbs` requests `select=1:ncpus=64:ompthreads=64:mem=16gb` (`shortCPUQ`, `GCC/13.3.0`), rebuilds and runs `make test` on the compute node, then runs both kernels (`merge`, `binary`), `static` and `dynamic,16` schedules, `OMP_PLACES=cores`, `OMP_PROC_BIND=close`, 2 warm-ups + 15 measured runs across `1, 2, 4, 8, 16, 24, 32, 48, 64` threads.
+
+### Recorded run (`benchmark-740168`)
+
+Run on `hpc3-c04-n05.unitn.it` (4× Intel Xeon Gold 5220 @ 2.20 GHz, 64 physical cores allocated, `GCC 13.3.0`, commit `0c036e7`). Full metrics (median, `p90`, speedup, efficiency, degree statistics, and I/O + CSR preprocessing times) are in `results/summary/benchmark-740168.csv`.
+Median counting times for degree-ordered `merge` at 64 threads:
+
+| Graph | Serial merge | Best 64T merge (schedule) | Speedup vs. serial merge |
+| --- | ---: | ---: | ---: |
+| `ca-HepTh` | 0.474 ms | 0.098 ms (`static`; 0.076 ms @ 48T) | 4.86× (6.25× @ 48T) |
+| `ego-Facebook` | 10.499 ms | 0.448 ms (`dynamic,16`) | 23.44× |
+| `ca-AstroPh` | 16.152 ms | 0.510 ms (`dynamic,16`) | 31.68× |
+| `com-DBLP` | 25.886 ms | 1.665 ms (`dynamic,16`; 1.608 ms @ 48T) | 15.55× (16.10× @ 48T) |
+| `roadNet-PA` | 13.078 ms | 0.526 ms (`static`) | 24.89× |
+| `com-LiveJournal` | 5,634.853 ms | 140.225 ms (`dynamic,16`) | 40.18× |
+
+## Regenerating summaries and plots
+
+```bash
+python3 scripts/benchmarks/summarize.py results/raw/benchmark-740168 \
+  --output results/summary/benchmark-740168.csv
+python3 scripts/plots/scaling.py results/summary/benchmark-740168.csv \
+  --output plots/benchmark-740168
+python3 scripts/plots/report.py results/summary/benchmark-740168.csv \
+  --output report/figures
+```
+
+## Repo layout
+
+```text
+include/            triangle_count.h
+src/                io.c  graph.c  kernels.c  main.c
+tests/              test_triangle_count.py  test_workflow.py  fixtures/
+scripts/datasets/   manifest.json  fetch.py  validate.py
+scripts/benchmarks/ run.py  summarize.py
+scripts/plots/      scaling.py  report.py
+jobs/               benchmark.pbs
+data/               provenance.json  (raw/ and processed/ git-ignored)
+results/            raw/benchmark-740168/  summary/benchmark-740168.csv
+plots/              benchmark-740168/
+report/             references.bib  figures/  (report PDF)
+```
+
+
+## AI usage
+
+Google Antigravity (VS Code extension) with Gemini 4 Neon (medium thinking effort) was used for:
+- SNAP datasets research,
+- initial C/OpenMP code drafts and later debugging,
+- writing Python utility scripts (dataset fetching, benchmark runner, CSV summary statistics, plotting, and test scripts),
+- LaTeX formatting for the final report.
+
+All code, algorithms and implementaion choices, cluster execution, result verification, final review and report writing were done by me.
