@@ -1,0 +1,402 @@
+\documentclass[conference,a4paper]{IEEEtran}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usepackage{url}
+
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  columns=fullflexible,
+  keepspaces=true,
+  frame=single,
+  framesep=3pt,
+  belowcaptionskip=4pt,
+  aboveskip=6pt,
+  belowskip=4pt,
+  showstringspaces=false
+}
+
+\title{Parallel Triangle Counting in Shared Memory with OpenMP}
+\author{\IEEEauthorblockN{Antonio Possemato (ID: 244262)}
+\IEEEauthorblockA{Course: Fundamentals of parallel programming (2026-2027)\\
+Email: antonio.possemato@studenti.unitn.it \quad Repository: \url{https://github.com/antpss/PARCO-Computing-2027-244262}}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Counting triangles in large sparse graphs is a common task in network
+analysis, but running it in parallel on multicore CPUs is hard because
+real networks often have skewed degree distributions and irregular memory
+accesses. This report presents an exact sequential baseline and an OpenMP
+triangle counter in C11 using a degree-oriented, 32-bit Compressed Sparse Row
+(CSR) format. Orienting edges from lower to higher degree rank counts each
+triangle once and limits the maximum outgoing list length. Using the same CSR
+layout, we compare two sorted list-intersection methods (two-pointer merge and
+lower-bound binary search) and two OpenMP schedules (\texttt{static} and
+\texttt{dynamic,16}) across six undirected Stanford SNAP graphs up to 34.7
+million edges on 1--64 physical cores of a four-socket Intel Xeon Gold 5220
+node. Every run returns the exact ground-truth triangle count. Linear merge is faster than
+binary search in 113 out of 114 matched tests because degree orientation keeps
+forward lists short enough that sequential scans beat binary search. For
+scheduling, the better choice depends on the graph: on skewed social and
+collaboration networks, \texttt{dynamic,16} reaches up to $40.18\times$
+speedup at 64 threads on \texttt{com-LiveJournal} ($8.28\times$ faster than
+\texttt{static}), while on the uniform road network \texttt{roadNet-PA},
+\texttt{static} reaches $24.89\times$ ($8.45\times$ faster than
+\texttt{dynamic,16}) by avoiding dynamic queue overhead.
+\end{abstract}
+
+\begin{IEEEkeywords}
+OpenMP, shared memory, triangle counting, Compressed Sparse Row (CSR), set
+intersection, load balancing
+\end{IEEEkeywords}
+
+\section{Introduction}
+Given a simple undirected graph $G=(V,E)$ with $n=|V|$ vertices and $m=|E|$
+edges, a triangle is a set of three distinct vertices $\{u,v,w\}\subseteq V$
+connected by all three edges $\{u,v\},\{v,w\},\{u,w\}\in E$. The exact
+triangle counting problem computes the total number of triangles $T(G)$ in the
+graph, a core metric for clustering coefficients, transitivity ratios, and
+community detection in social and technological
+networks~\cite{shun2015multicore}.
+
+Checking all $\binom{n}{3}$ vertex triples takes $O(n^3)$ time, which is far
+too slow for sparse graphs. List-intersection algorithms instead intersect the
+neighbor lists of adjacent vertices, which brings two main problems in
+parallel. First, many real networks have skewed degree distributions where a
+few hubs have thousands of neighbors while most vertices have very few, so
+giving each thread the same number of vertices causes load imbalance. Second,
+list intersections do very little work per memory read, so runtime depends a
+lot on cache locality and branch prediction.
+
+Our goals are: (i) to build and test an exact sequential baseline and an
+OpenMP version using a compact degree-oriented CSR layout; (ii) to compare
+linear merge and binary-search intersections across different graph sizes and
+structures; and (iii) to measure strong scaling and OpenMP scheduling from 1
+to 64 physical cores while timing file reading and CSR setup separately.
+Before running the tests, we expected two things:
+\begin{itemize}
+\item \textbf{H1 (Scheduling vs.\ graph structure):} dynamic scheduling should
+beat static on graphs with large hubs, while static should win on
+uniform-degree graphs by avoiding work-queue overhead.
+\item \textbf{H2 (Merge vs.\ binary search):} binary search might do fewer
+comparisons when list lengths are very different, while linear merge should be
+faster when forward lists are short and read sequentially.
+\end{itemize}
+
+\begin{table*}[t]
+\centering
+\caption{Cleaned SNAP benchmark datasets, degree statistics, CSR memory
+footprint ($8(n+1)+4m$ bytes), and sequential file-read / CSR-build times from
+the recorded serial merge baseline on node hpc3-c04-n05. $d_{90}$ and
+$d_{\max}$ are simple undirected degrees; $d^+_{\max}$ is the maximum oriented
+out-degree after degree-rank relabeling.}
+\label{tab:graphs}
+\footnotesize\setlength{\tabcolsep}{4.7pt}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+Graph & Vertices $n$ & Cleaned edges $m$ & Triangles $T(G)$ & Avg.\ deg. & $d_{90}$ & $d_{\max}$ & $d^+_{\max}$ & CSR (MiB) & Read / CSR build (ms)\\
+\midrule
+\texttt{ca-HepTh}        &     9,877 &     25,973 &      28,339 &  5.26 &  12 &     65 &  31 &   0.17 &    2.6 / 1.6 \\
+\texttt{ego-Facebook}    &     4,039 &     88,234 &   1,612,010 & 43.69 & 113 &  1,045 & 125 &   0.37 &    3.1 / 2.5 \\
+\texttt{ca-AstroPh}      &    18,772 &    198,050 &   1,351,441 & 21.10 &  53 &    504 &  66 &   0.90 &   14.8 / 10.0 \\
+\texttt{com-DBLP}        &   317,080 &  1,049,866 &   2,224,385 &  6.62 &  14 &    343 & 113 &   6.42 &   43.3 / 59.0 \\
+\texttt{roadNet-PA}      & 1,088,092 &  1,541,898 &      67,150 &  2.83 &   4 &      9 &   4 &  14.18 &  117.8 / 119.3 \\
+\texttt{com-LiveJournal} & 3,997,962 & 34,681,189 & 177,820,130 & 17.35 &  42 & 14,815 & 524 & 162.80 & 1,298.8 / 3,418.2 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Related Work}
+Exact triangle counters usually fall into two groups: matrix-based methods and
+list-intersection methods. Matrix-based methods compute masked sparse matrix
+products such as $(L\cdot U)\circ A$~\cite{azad2015parallel}, which map well
+to vector instructions but need extra memory for intermediate matrices.
+List-intersection methods compare sorted adjacency lists directly. Schank and
+Wagner~\cite{schank2005finding} showed that orienting edges from lower-degree
+to higher-degree vertices keeps each outgoing list within $O(\sqrt{m})$ and
+total work within $O(m^{3/2})$ with low memory use. Shun and
+Tangwongsan~\cite{shun2015multicore} showed that degree-oriented read-only CSR
+intersections scale well on multicore CPUs, while Green et
+al.~\cite{green2018logarithmic} studied splitting sorted lists for unbalanced
+list lengths. Here we use the degree-oriented CSR approach and test
+two-pointer merge against lower-bound binary search under OpenMP up to 64
+cores.
+
+\section{Methodology}
+\subsection{Preprocessing and Degree-Oriented CSR}
+Raw SNAP edge lists~\cite{snap} include comments, non-contiguous IDs,
+self-loops ($u=v$), and duplicate or reversed undirected edges. Our sequential
+pipeline (\texttt{io.c}, \texttt{graph.c}) has three stages:
+\begin{enumerate}
+\item \textbf{Reading and remapping IDs:} Input pairs $(u,v)$ are read and
+mapped onto $\{0,\dots,n-1\}$ using a direct lookup table when IDs are dense
+($\le 64\times 10^6$), or sorting and binary search otherwise. Self-loops are
+dropped and each edge is stored with $a < b$.
+\item \textbf{Removing duplicate edges:} We sort the $(a,b)$ pairs by $b$ and
+then by $a$ using two passes of counting sort ($O(n + R)$ time for $R$ raw
+pairs). One pass over the sorted list then drops duplicate edges and counts
+each vertex's degree $d(u)$.
+\item \textbf{Degree ordering and CSR build:} Vertices are relabeled in
+ascending order of $(d(u), u)$ in $O(n)$ time using bucket offsets, and every
+edge is oriented from lower to higher rank ($r_u < r_v$). Two more passes of
+counting sort build the CSR in $O(n+m)$ time with every outgoing list
+$N^+(u)$ already sorted, so no per-row \texttt{qsort} is needed.
+\end{enumerate}
+
+The CSR stores $n+1$ \texttt{uint64\_t} offsets and $m$ \texttt{uint32\_t}
+neighbor ranks ($8(n+1)+4m$ bytes, plus $4n$ bytes for degrees), cutting
+neighbor-list memory traffic in half compared to 64-bit IDs while keeping
+64-bit offsets and counters. For any triangle with ranks $a < b < c$, edges
+are oriented as $a\to b$, $a\to c$, and $b\to c$, so $c$ appears in both
+$N^+(a)$ and $N^+(b)$ only when checking edge $(a,b)$. Because $N^+(a)$ is
+sorted and $c > b$, we intersect only the part of $N^+(a)$ after $b$'s index
+$e$ with $N^+(b)$, counting each triangle once with no division at the end.
+
+\noindent\begin{minipage}{\columnwidth}
+\vspace{3pt}
+\centering
+\fbox{\parbox{0.94\columnwidth}{\footnotesize
+\textbf{Example} (\texttt{two\_triangles.edges}: deg-2 $\to$ 0,1; deg-3 $\to$ 2,3)\\
+Oriented edges ($r_u < r_v$): $(0,2),(0,3),(1,2),(1,3),(2,3)$, $T=2$\\[3pt]
+\centering
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{@{}l|c|c|c|c|c|@{}}
+\cline{2-6}
+\texttt{offset}   & \rule{0pt}{8.5pt}0 & 2 & 4 & 5 & 5 \\ \cline{2-6}
+\texttt{neighbor} & \rule{0pt}{8.5pt}2 & 3 & 2 & 3 & 3 \\ \cline{2-6}
+\end{tabular}}}
+\vspace{3pt}
+\end{minipage}
+
+\subsection{Intersection Kernels and Complexity}
+Both kernels first check range overlap in $O(1)$ time (\texttt{a[0] >
+b[len\_b-1] || b[0] > a[len\_a-1]}), returning zero immediately on disjoint
+intervals.
+\begin{itemize}
+\item \textbf{Linear merge (\texttt{merge}):} walks two pointers through both
+sorted slices in $O(|A|+|B|)$ steps, reading consecutive \texttt{uint32\_t}
+entries (16 IDs per 64-byte cache line). Since degree orientation bounds
+forward degrees by $O(\sqrt{m})$, total work is
+$O(n+m^{3/2})$~\cite{schank2005finding}.
+\item \textbf{Lower-bound binary search (\texttt{binary}):} swaps slices if
+needed so $|A|\le |B|$ and searches each key $x\in A$ inside $B$. Because $A$
+is sorted, the returned lower-bound index becomes the new starting point
+\texttt{lo} for the next key, and the loop stops early if $x > B[|B|-1]$. In
+the worst case this takes $O(n + m^{3/2}\log(m+1))$ work.
+\end{itemize}
+
+\subsection{PCAM Design and OpenMP Parallelization}
+Following Foster's PCAM steps~\cite{foster1995designing}:
+\textbf{Partitioning} splits the outer loop over source vertices
+$u\in\{0,\dots,n-1\}$, since each vertex's intersections are independent.
+\textbf{Communication} shares the CSR arrays read-only without locks; each
+thread keeps a private 64-bit counter merged once at the end via
+\texttt{reduction(+:triangles)}. \textbf{Agglomeration} groups all outgoing
+edges of $u$ into one loop iteration and hands out 16 vertices per dynamic
+chunk to reduce scheduling overhead. \textbf{Mapping} uses
+\texttt{schedule(runtime)} to choose \texttt{static} or \texttt{dynamic,16}
+with core pinning (\texttt{OMP\_PLACES=cores},
+\texttt{OMP\_PROC\_BIND=close}).
+
+\noindent\begin{minipage}{\columnwidth}
+\vspace{3pt}
+\noindent{\footnotesize\textbf{Listing 1.} Parallel counting loop (\texttt{src/kernels.c}).}\par\vspace{2pt}
+\begin{lstlisting}
+uint64_t triangles = 0;
+#pragma omp parallel default(none) \
+  shared(g, use_binary, actual_threads) \
+  reduction(+:triangles)
+{
+  #pragma omp single
+  *actual_threads = omp_get_num_threads();
+  #pragma omp for schedule(runtime)
+  for (size_t u = 0; u < g->n; ++u) {
+    uint64_t u_beg = g->offset[u], u_end = g->offset[u + 1];
+    for (uint64_t e = u_beg; e + 1 < u_end; ++e) {
+      uint32_t v = g->neighbor[e];
+      triangles += INTERSECT(
+        g->neighbor + e + 1, u_end - (e + 1),
+        g->neighbor + g->offset[v],
+        g->offset[v + 1] - g->offset[v]);
+    }
+  }
+}
+\end{lstlisting}
+\vspace{2pt}
+\end{minipage}
+
+Listing~1 records \texttt{actual\_threads} via \texttt{single} to
+reject mismatched allocations; the sequential baseline runs the same vertex
+body without OpenMP. Correctness was verified on small hand-checked fixtures,
+12 edge-case graphs, and 100 seeded random graphs against an $O(n^3)$
+brute-force counter (including AddressSanitizer/UBSan builds). On the cluster,
+all 3,420 timed runs and 456 warm-ups matched the exact SNAP counts in
+Table~\ref{tab:graphs}.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/merge-scaling.pdf}
+\caption{Strong scaling across 1--64 physical cores on \texttt{hpc3-c04-n05}
+(4$\times$ Xeon Gold 5220, \texttt{OMP\_PLACES=cores},
+\texttt{OMP\_PROC\_BIND=close}, degree orientation). All four OpenMP series
+are normalized to sequential \texttt{merge}
+($t_{\text{merge}}^{\text{serial}} / t_{k,s}(p)$) so higher curves always
+indicate faster runtime. Markers show 15-run medians after 2 warm-ups; shaded
+bands extend down to \texttt{p90}.}
+\label{fig:scaling}
+\end{figure*}
+
+\begin{table*}[t]
+\centering
+\caption{Counting times in milliseconds (median / p90 over 15 runs after 2
+warm-ups) on node hpc3-c04-n05. $S_{64}$ and $E_{64}$ give the 64-thread
+speedup and parallel efficiency of merge using the faster schedule per graph
+(static on ca-HepTh and roadNet-PA; dynamic,16 on the other four). All 228
+configurations are recorded in the summary CSV.}
+\label{tab:times}
+\footnotesize\setlength{\tabcolsep}{2.7pt}
+\begin{tabular}{lrrrrrrrr}
+\toprule
+& \multicolumn{2}{c}{Sequential ($p=1$)} & \multicolumn{4}{c}{OpenMP at $p=64$ threads (median/p90, ms)} & \multicolumn{2}{c}{Best 64T Merge}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-7}\cmidrule(lr){8-9}
+Graph & Merge & Binary & Merge \texttt{static} & Merge \texttt{dyn,16} & Binary \texttt{static} & Binary \texttt{dyn,16} & $S_{64}$ & $E_{64}$ (\%)\\
+\midrule
+\texttt{ca-HepTh}$^*$    &    0.474/0.479 &    0.660/0.728 &    0.098/0.107 &   0.175/0.187 &    0.117/0.123 &   0.182/0.195 &  4.86$\times$ &  7.6 \\
+\texttt{ego-Facebook}    &   10.499/10.580 &   19.469/19.556 &    0.868/0.873 &   0.448/0.457 &    1.918/1.934 &   0.936/0.960 & 23.44$\times$ & 36.6 \\
+\texttt{ca-AstroPh}      &   16.152/16.242 &   24.791/24.874 &    1.461/1.475 &   0.510/0.521 &    2.246/2.259 &   0.703/0.718 & 31.68$\times$ & 49.5 \\
+\texttt{com-DBLP}$^*$    &   25.886/25.976 &   35.709/35.866 &    2.617/2.633 &   1.665/1.674 &    6.121/6.146 &   2.277/2.287 & 15.55$\times$ & 24.3 \\
+\texttt{roadNet-PA}      &   13.078/13.142 &   13.788/13.856 &    0.526/0.540 &   4.447/4.457 &    0.547/0.560 &   4.478/4.493 & 24.89$\times$ & 38.9 \\
+\texttt{com-LiveJournal} & 5,634.85/5,661.11 & 7,766.67/7,778.70 & 1,161.25/1,164.33 & 140.23/140.27 & 1,981.60/2,032.25 & 182.58/182.68 & 40.18$\times$ & 62.8 \\
+\bottomrule
+\multicolumn{9}{l}{\scriptsize $^*$Peaks at $p=48$ threads: \texttt{ca-HepTh} reaches 0.076~ms ($6.25\times$, \texttt{static}); \texttt{com-DBLP} reaches 1.608~ms ($16.10\times$, \texttt{dynamic,16}).}
+\end{tabular}
+\end{table*}
+
+\section{Experimental Setup}
+Benchmarks ran in PBS job \texttt{740168} on node
+\texttt{hpc3-c04-n05.unitn.it} (\texttt{shortCPUQ}), equipped with four Intel
+Xeon Gold 5220 CPUs @ 2.20~GHz (18 physical cores/socket, 72 cores across 4
+NUMA nodes \texttt{0--17}, \texttt{18--35}, \texttt{36--53}, \texttt{54--71},
+SMT disabled; 32~KiB L1d and 1~MiB L2 per core, 24.75~MiB L3 per socket /
+99~MiB total). We requested \texttt{select=1:ncpus=64:ompthreads=64:mem=16gb},
+receiving 64 physical cores (\texttt{CPUs 0--63}, covering three full sockets
+and 10 cores of socket~3; peak RAM 1.33~GB). The binary was compiled on the
+compute node with \texttt{GCC 13.3.0} (\texttt{-O3 -march=native -flto
+-std=c11 -Wall -Wextra -Wpedantic -fopenmp}) and executed with
+\texttt{OMP\_DYNAMIC=FALSE}, \texttt{OMP\_PLACES=cores}, and
+\texttt{OMP\_PROC\_BIND=close}.
+
+Table~\ref{tab:graphs} lists the six undirected SNAP datasets~\cite{snap}:
+five skewed social/collaboration networks ($2.6\times 10^4$ to
+$3.47\times 10^7$ edges; 25 and 60 self-loops removed in the two \texttt{ca-*}
+inputs) and the bounded-degree road network \texttt{roadNet-PA} ($d_{\max}=9$).
+For each graph, we ran both sequential baselines and OpenMP strong scaling at
+$p\in\{1,2,4,8,16,24,32,48,64\}$ with \texttt{static} and \texttt{dynamic,16}
+for both kernels (228 configurations, shuffled per graph with seed
+\texttt{244262}). Each process reads and builds the CSR once (timed
+separately), runs 2 warm-ups, and times 15 counting calls (\texttt{batch=1})
+with \texttt{omp\_get\_wtime()}. Following~\cite{hoefler2015scientific}, we
+report the median, nearest-rank 90th percentile (\texttt{p90}), speedup
+$S_{k,s}(p)=t_k^{\text{serial}}/t_{k,s}(p)$, and efficiency
+$E_{k,s}(p)=S_{k,s}(p)/p$.
+
+\section{Results and Discussion}
+\subsection{Merge vs.\ Binary Search (Testing H2)}
+Linear \texttt{merge} is faster than \texttt{binary} in 113 of 114 matched
+\texttt{(graph, threads, schedule)} pairs (Table~\ref{tab:times},
+Fig.~\ref{fig:scaling}). Sequentially, \texttt{binary} is
+$1.38\times$--$1.85\times$ slower on the five skewed graphs and $1.05\times$
+slower on \texttt{roadNet-PA}. At 64 dynamic threads, \texttt{merge} stays
+$1.30\times$ faster on \texttt{com-LiveJournal} (140.23 vs.\ 182.58~ms),
+$1.38\times$ faster on \texttt{ca-AstroPh}, and $2.09\times$ faster on
+\texttt{ego-Facebook}; the single exception is a 1\% tie on
+\texttt{roadNet-PA} at $p=16$ dynamic (3.106 vs.\ 3.138~ms). Self-relative
+speedup alone can mislead: on \texttt{com-LiveJournal}, 64-thread
+\texttt{binary} shows $42.54\times$ self-speedup vs.\ $40.18\times$ for
+\texttt{merge} only because its sequential baseline is slower (7,766.67 vs.\
+5,634.85~ms). Degree orientation caps $d^+_{\max}$ to 524 on
+\texttt{com-LiveJournal} (from $d_{\max}=14{,}815$) and $\le 125$ on all other
+graphs, so forward lists span only a few cache lines where linear streaming
+beats binary-search branching.
+
+\subsection{Scheduling Policies vs.\ Graph Structure (Testing H1)}
+Fig.~\ref{fig:scaling} shows that the best schedule depends on the graph
+(matching \textbf{H1}):
+\begin{itemize}
+\item \textbf{Skewed graphs (\texttt{dynamic,16} wins):} Relabeling vertices
+by ascending degree puts low-degree nodes first and groups all high-degree
+hubs near the end of \texttt{[0, n)}. Under \texttt{static}, the last threads
+get almost all heavy intersections: on \texttt{com-LiveJournal}, 64-thread
+\texttt{static} merge only reaches $4.85\times$ (1,161.25~ms), while
+\texttt{dynamic,16} spreads those chunks across all 64 cores and reaches
+$40.18\times$ (140.23~ms, $62.8\%$ efficiency, $8.28\times$ faster than
+\texttt{static}). At 64 threads, \texttt{dynamic,16} also beats
+\texttt{static} by $2.86\times$ on \texttt{ca-AstroPh} ($31.68\times$) and
+$1.94\times$ on \texttt{ego-Facebook} ($23.44\times$).
+\item \textbf{Uniform road network (\texttt{static} wins):} On
+\texttt{roadNet-PA} ($1.09\times 10^6$ vertices, $d^+_{\max}=4$), each vertex
+does very little work. Fetching roughly $68{,}000$ dynamic chunks across four
+sockets slows \texttt{dynamic,16} down to $2.94\times$ at 64 threads
+(4.447~ms), while \texttt{static} avoids queue overhead and reaches
+$24.89\times$ (0.526~ms), $8.45\times$ faster than \texttt{dynamic,16}.
+\end{itemize}
+
+\subsection{Strong Scaling and Cache Footprint}
+Within one socket ($p\le 16$), scaling is close to linear on larger graphs: at
+$p=8$, \texttt{dynamic,16} merge reaches $92.5\%$ efficiency on
+\texttt{com-LiveJournal}, $90.7\%$ on \texttt{ego-Facebook}, and $89.5\%$ on
+\texttt{ca-AstroPh}, with very steady timings (\texttt{p90} is within $0.03\%$
+of the median at 64 threads on \texttt{com-LiveJournal}). Once threads spread
+across 2--4 sockets, we see three different behaviors:
+(1) on small \texttt{ca-HepTh} (0.17~MiB CSR, fits in L2; 0.474~ms serial),
+runs drop below 0.1~ms and OpenMP barrier overhead takes over, peaking at
+$6.25\times$ (0.076~ms, 48T \texttt{static}) and slowing down at 64 threads;
+(2) on medium \texttt{com-DBLP} (6.42~MiB CSR, fits in one socket's 24.75~MiB
+L3), \texttt{dynamic,16} peaks at 48 threads ($16.10\times$, 1.608~ms) and
+dips slightly at 64 threads (1.665~ms) when spilling onto 10 cores of the
+fourth NUMA socket; and
+(3) on large \texttt{com-LiveJournal} (162.80~MiB CSR, larger than the 99~MiB
+total L3 so it reads from DRAM), its 177.8M triangles give enough work to keep
+scaling up to all 64 cores ($40.18\times$).
+
+\subsection{Preprocessing Cost and Limitations}
+Table~\ref{tab:graphs} shows a clear Amdahl's-law limit if you only run the
+program once, since file reading and CSR construction are sequential. On
+\texttt{com-LiveJournal}, reading (1.30~s) plus CSR building (3.42~s) takes
+4.72~s compared to 5.63~s for sequential counting and 0.14~s at 64 threads.
+That limits single-run end-to-end speedup to $(4.72+5.63)/(4.72+0.14) \approx
+2.13\times$ unless the CSR is reused or built in parallel. On
+\texttt{roadNet-PA}, sequential setup (237~ms) already takes $18\times$ longer
+than sequential counting (13.1~ms). Also, because the master thread allocates
+the CSR serially, Linux first-touch places most pages on NUMA node~0; we only
+tested chunk size 16 in the full 64-core sweep, and we did not record hardware
+cache-miss or branch-misprediction counters directly.
+
+\section{Conclusion and Reproducibility}
+We implemented and tested an exact 32-bit degree-oriented CSR triangle counter
+in C11/OpenMP up to 64 cores on \texttt{hpc3}. Linear merge beat binary search
+in 113 of 114 tests because degree ordering keeps forward lists short. The
+best OpenMP schedule depended heavily on graph structure: \texttt{dynamic,16}
+reached $40.18\times$ on skewed \texttt{com-LiveJournal} ($8.28\times$ faster
+than \texttt{static}), while \texttt{static} reached $24.89\times$ on uniform
+\texttt{roadNet-PA} ($8.45\times$ faster than \texttt{dynamic,16}). Future
+work could parallelize CSR construction with NUMA-aware allocation and pick
+\texttt{static} vs.\ \texttt{dynamic} automatically from the degree spread.
+
+{\raggedright
+\textbf{Code \& Reproducibility.} Source code, tests, PBS script, raw JSONL
+samples (\texttt{results/raw/benchmark-740168/}), and summary CSV are available
+at \url{https://github.com/antpss/PARCO-Computing-2027-244262} (benchmark
+commit \texttt{0c036e7}). Reproduce via
+\texttt{python3 scripts/datasets/fetch.py}, \texttt{qsub jobs/benchmark.pbs},
+and \texttt{python3 scripts/plots/report.py}.\par}
+
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}

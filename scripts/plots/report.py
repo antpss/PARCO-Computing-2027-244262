@@ -44,7 +44,7 @@ def main():
     handles = []
 
     if max_p >= 64:
-        xticks = [p for p in (1, 8, 16, 24, 32, 48, 64) if p <= max_p]
+        xticks = [p for p in (1, 16, 32, 48, 64) if p <= max_p]
         yticks = [0, 16, 32, 48, 64]
     elif max_p >= 32:
         xticks = [p for p in (1, 8, 16, 24, 32) if p <= max_p]
